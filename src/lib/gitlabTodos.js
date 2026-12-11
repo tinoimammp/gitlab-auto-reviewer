@@ -37,6 +37,7 @@ async function fetchPendingReviewTodos(gitlabUrl, gitlabToken) {
       reason: REASON_BY_ACTION[t.action_name],
       actor: actorLabel(t.author),
       actorUsername: t.author?.username,
+      mrAuthorId: t.target.author?.id,
     }));
 }
 

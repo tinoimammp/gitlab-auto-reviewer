@@ -27,6 +27,13 @@ function shouldTrigger(payload) {
   // payloads from other GitLab versions, junk) is simply not a trigger.
   if (typeof payload?.project?.path_with_namespace !== 'string') return null;
 
+  // Never review your own MRs — not even when you're on its reviewer list,
+  // someone else pushes to it, or someone mentions you on it.
+  const mrAuthorId = payload.object_kind === 'note'
+    ? payload.merge_request?.author_id
+    : payload.object_attributes?.author_id;
+  if (String(mrAuthorId) === String(config.targetUserId)) return null;
+
   if (payload.object_kind === 'merge_request') {
     // Only open MRs — no point reviewing (or approving) a merged/closed one.
     if (payload.object_attributes?.state !== 'opened' || !payload.object_attributes.iid) return null;
@@ -340,6 +347,10 @@ async function runStartupCatchup() {
     logger.error(`Startup catch-up: failed to fetch pending GitLab todos: ${err.message}`);
     return;
   }
+
+  // Your own MRs are never reviewed (same as the webhook). Their todos are
+  // left alone, so a mention there still shows up in your GitLab todo list.
+  todos = todos.filter((t) => String(t.mrAuthorId) !== String(config.targetUserId));
 
   if (todos.length === 0) {
     logger.info('Startup catch-up: no open MRs assigning/mentioning you that are still unhandled.');
