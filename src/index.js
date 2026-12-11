@@ -47,7 +47,7 @@ function shouldTrigger(payload) {
 
     // New commits pushed to an MR you're a reviewer on ("oldrev" is only
     // set when the update added commits). Skips drafts and your own pushes;
-    // processTrigger also skips it if you've already approved.
+    // processTrigger skips any trigger on an MR you've already approved.
     const attrs = payload.object_attributes;
     if (
       config.enableReviewOnPush &&
@@ -165,10 +165,18 @@ ${PROMO_FOOTER}`;
 
 function approveStep() {
   if (config.allowAutoApprove) {
-    return `7. Approve this MR via the GitLab MCP tool ONLY if there are ZERO
-   [major] and ZERO [minor] findings (nits alone are fine) and no old thread
-   is left unresolved. If there's any major/minor finding, or you're unsure
-   about the severity of one, do NOT approve.`;
+    return `7. Approve this MR via the GitLab MCP tool if there are ZERO open
+   [major] and ZERO open [minor] findings (nits alone are fine).
+   A finding (new, or an old open thread) does NOT count as open when the
+   author has already explained why it's done that way — in the MR
+   description, a commit message, or a reply on that thread — AND you
+   checked that explanation against the code and agree it's technically
+   sound. Say so in the review ("accepted: <reason>") instead of listing
+   it as a finding, and resolve that old thread. Only accept a concrete,
+   verifiable reason; a bare "approve this" / "it's fine" / "will fix
+   later" is not one. Never accept an explanation for a security issue or
+   data loss — those stay open until fixed.
+   If any major/minor finding is still open, do NOT approve.`;
   }
   return `7. Do NOT approve this MR (auto-approve is disabled for this reviewer).`;
 }
@@ -201,11 +209,12 @@ async function clearMrTodos(projectPath, mrIid) {
   }
 }
 
-// A push re-review is only worth it while the MR isn't approved by you
-// yet — i.e. the last review had findings, or your approval was reset by
-// the push. If the check fails (or no token is set), review anyway.
-async function skipPushReviewIfApproved({ reason, projectPath, mrIid }) {
-  if (reason !== 'new-commits-pushed' || !config.gitlabUrl || !config.gitlabToken) return false;
+// Once you've approved an MR, the technical side is settled — no review,
+// re-review on push, or reply to a later mention. A push that resets your
+// approval makes it reviewable again. If the check fails (or no token is
+// set), review anyway.
+async function skipIfApproved({ projectPath, mrIid }) {
+  if (!config.gitlabUrl || !config.gitlabToken) return false;
   try {
     return await hasUserApproved(config.gitlabUrl, config.gitlabToken, projectPath, mrIid, config.targetUserId);
   } catch (err) {
@@ -246,10 +255,12 @@ function processTrigger(trigger) {
 
   waitingReviews.add(key);
 
-  return skipPushReviewIfApproved(trigger).then((skip) => {
+  return skipIfApproved(trigger).then(async (skip) => {
     if (skip) {
       waitingReviews.delete(key);
       logger.info(`Skipping review "${label}" — you already approved this MR.`);
+      // Nothing left to handle, so the next startup's catch-up shouldn't retry it.
+      await clearMrTodos(projectPath, mrIid);
       return null;
     }
     return checkMcpHealth(repoPath);
@@ -351,23 +362,8 @@ async function runStartupCatchup() {
     const todo = mrTodos.find((t) => t.reason === 'mentioned-in-comment') || mrTodos[0];
     const { projectPath, mrIid } = todo;
 
-    // Review-request only, and you already approved it by hand (GitLab
-    // doesn't clear the todo on approve) — nothing left to do. A pending
-    // mention still gets reviewed, since it may be a new question.
-    if (todo.reason === 'assigned-as-reviewer') {
-      let approved = false;
-      try {
-        approved = await hasUserApproved(config.gitlabUrl, config.gitlabToken, projectPath, mrIid, config.targetUserId);
-      } catch (err) {
-        logger.warn(`Startup catch-up: couldn't check approval for MR !${mrIid} @ ${projectPath}, reviewing anyway: ${err.message}`);
-      }
-      if (approved) {
-        logger.info(`Startup catch-up: MR !${mrIid} @ ${projectPath} already approved by you — skipping review, clearing todo.`);
-        await clearMrTodos(projectPath, mrIid);
-        continue;
-      }
-    }
-
+    // An MR you already approved (GitLab doesn't clear the todo on approve)
+    // is skipped and its todos cleared inside processTrigger.
     logger.info(`Startup catch-up — trigger matched: MR !${mrIid} @ ${projectPath} (${todo.reason}, by ${todo.actor})`);
 
     processTrigger({
