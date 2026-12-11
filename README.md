@@ -23,7 +23,8 @@ gitlab-auto-reviewer/
         ├── claudeReview.js # spawn Claude Code headless + per-repo queue
         ├── gitlabTodos.js  # GitLab Todos + approvals API (catch-up scan, push re-review)
         ├── gitlabWebhooks.js # auto-register the webhook on every GitLab repo under REPOS_ROOT
-        └── ngrokTunnel.js  # auto-start an ngrok tunnel on npm start (optionally on a static domain)
+        ├── mancarTunnel.js # auto-start a mancar tunnel on npm start (optionally on a fixed subdomain)
+        └── ngrokTunnel.js  # same, with ngrok instead (TUNNEL_PROVIDER=ngrok)
 ```
 
 ## How it works
@@ -126,7 +127,7 @@ What happens when you stop the server and start it again.
 
 ```mermaid
 flowchart TD
-    A["npm start"] --> B["Start server + ngrok tunnel<br/>(on NGROK_DOMAIN if set)"]
+    A["npm start"] --> B["Start server + tunnel<br/>(mancar or ngrok, per TUNNEL_PROVIDER)"]
     B --> W["Register / update webhook on every<br/>GitLab repo under REPOS_ROOT"]
     W --> C{"ENABLE_STARTUP_CATCHUP<br/>and GITLAB_URL/TOKEN set?"}
     C -- no --> C1["Skip catch-up"]
@@ -174,16 +175,27 @@ without a review. So on restart:
   npm install -g @anthropic-ai/claude-code
   claude --version
   ```
-- **ngrok CLI**, installed and logged in (needed so GitLab, which lives on
-  the internet, can reach your local webhook server):
+- **[mancar](https://github.com/tinoimammp/mancar) CLI**, installed and
+  logged in to your mancar server (needed so GitLab, which lives on the
+  internet, can reach your local webhook server):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/tinoimammp/mancar/main/scripts/install.sh | sh
+  mancar login https://<your-mancar-domain>
+  ```
+  Then pick a subdomain (e.g. `review` → `https://review.<your-mancar-domain>`)
+  and put it in `MANCAR_SUBDOMAIN` — that keeps the webhook URL the same
+  across restarts. The tunnel must stay public (no `--private`/`--auth`):
+  GitLab's webhook calls have no browser session or password, and are
+  checked against `WEBHOOK_SECRET` instead.
+
+  **Or use ngrok** instead: set `TUNNEL_PROVIDER=ngrok`, then
   ```bash
   brew install ngrok
   ngrok config add-authtoken <your-authtoken>   # get one at https://dashboard.ngrok.com/get-started/your-authtoken
   ```
-  Then claim your **free static domain** at
+  and put your free static domain from
   [dashboard.ngrok.com → Domains](https://dashboard.ngrok.com/domains)
-  (e.g. `xxx.ngrok-free.app`) and put it in `NGROK_DOMAIN` — that keeps
-  the webhook URL the same across restarts.
+  (e.g. `xxx.ngrok-free.app`) in `NGROK_DOMAIN`.
 - **A GitLab Personal Access Token** with `api` scope — GitLab
   **Settings → Access Tokens**. You'll use this token for both step 1 and
   the `.env` file.
@@ -242,9 +254,10 @@ Then fill in:
 - `GITLAB_URL` / `GITLAB_TOKEN` — same GitLab instance URL and personal
   access token used in step 1. Needed for webhook auto-registration, the
   startup catch-up scan, and the approval check on push.
-- `NGROK_DOMAIN` — your free ngrok static domain from step 0.
+- `TUNNEL_PROVIDER` — `mancar` (default) or `ngrok`, then `MANCAR_SUBDOMAIN`
+  or `NGROK_DOMAIN` from step 0.
 
-The other vars (`PORT`, `CLAUDE_CODE_BIN`, `ENABLE_NGROK`,
+The other vars (`PORT`, `CLAUDE_CODE_BIN`, `ENABLE_TUNNEL`,
 `ENABLE_WEBHOOK_AUTOREGISTER`, `ENABLE_REVIEW_ON_PUSH`,
 `ENABLE_STARTUP_CATCHUP`, `ALLOW_AUTO_APPROVE`, `TRUSTED_ACTORS`, etc.)
 have sane defaults — see the comments in `.env.example`.
@@ -259,8 +272,9 @@ npm start
 On startup the app will:
 
 - Start the webhook server on `PORT` (default `3001`).
-- Auto-start an ngrok tunnel (unless `ENABLE_NGROK=false`) — on
-  `NGROK_DOMAIN` if set — and print the public `/webhook` URL in the logs.
+- Auto-start the `TUNNEL_PROVIDER` tunnel (unless `ENABLE_TUNNEL=false`) —
+  on `MANCAR_SUBDOMAIN` / `NGROK_DOMAIN` if set — and print the public
+  `/webhook` URL in the logs.
 - Register the webhook on every GitLab repo under `REPOS_ROOT` (unless
   `ENABLE_WEBHOOK_AUTOREGISTER=false`) — see step 5.
 - Run the startup catch-up scan for MRs you're already assigned to review
@@ -273,7 +287,7 @@ repo cloned under `REPOS_ROOT` whose `origin` is on `GITLAB_URL`'s host**
 — repos on other hosts (e.g. GitHub) and GitLab projects you haven't
 cloned are left alone. Each hook gets:
 
-- **URL**: `<ngrok URL>/webhook?source=gitlab-auto-reviewer&v=<fingerprint>`
+- **URL**: `<tunnel URL>/webhook?source=gitlab-auto-reviewer&v=<fingerprint>`
   — `v` is a short hash of `WEBHOOK_SECRET` (see below)
 - **Secret Token**: `WEBHOOK_SECRET`
 - **Triggers**: only **Merge request events** and **Comments** — every
@@ -283,7 +297,7 @@ cloned are left alone. Each hook gets:
 The logs show a summary, e.g.:
 
 ```
-[INFO] Webhooks → https://xxx.ngrok-free.app/webhook?source=gitlab-auto-reviewer&v=41112091: 1 created, 2 updated, 5 up to date, 1 failed
+[INFO] Webhooks → https://review.example.com/webhook?source=gitlab-auto-reviewer&v=41112091: 1 created, 2 updated, 5 up to date, 1 failed
 ```
 
 - **Already registered with the same address**: left untouched — no
@@ -294,9 +308,10 @@ The logs show a summary, e.g.:
 - **Existing hooks**: a hook already pointing to `/webhook` on an ngrok
   domain (e.g. one you added by hand earlier) is updated in place rather
   than duplicated. Any other webhook on the project is never touched.
-- **Changed URL**: without a static domain, the ngrok URL changes on
-  every restart — the hooks are simply updated to the new one on startup.
-  With `NGROK_DOMAIN` set, they just stay up to date.
+- **Changed URL**: without `MANCAR_SUBDOMAIN` / `NGROK_DOMAIN`, the
+  tunnel gets a random URL, which can change between restarts — the hooks
+  are simply updated to the new one on startup (switching provider works
+  the same way). With a fixed name set, they just stay up to date.
 - **"failed"**: managing webhooks needs the **Maintainer** role on the
   project. For projects where you're only a Developer, ask a maintainer to
   add the hook by hand in **Settings → Webhooks** with the values above.
@@ -317,7 +332,7 @@ Should return `"ok": true`, with every scanned repo showing
 `"ok": true` for its GitLab MCP check.
 
 `/healthz` only answers requests made on this machine (`localhost` /
-`127.0.0.1`) — through the public ngrok URL it returns 404, since it
+`127.0.0.1`) — through the public tunnel URL it returns 404, since it
 lists your local repo paths.
 
 ## MUST-check before using this for real

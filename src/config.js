@@ -23,10 +23,16 @@ const config = {
   // (e.g. local repo not found). If empty, failures are just logged.
   gitlabUrl: process.env.GITLAB_URL || '',
   gitlabToken: process.env.GITLAB_TOKEN || '',
-  // Optional: auto-start an ngrok tunnel on npm start. Set to "false" to
-  // disable (e.g. if you run ngrok manually, or deploy behind a real domain).
-  enableNgrok: process.env.ENABLE_NGROK !== 'false',
-  // Optional: your free ngrok static domain (e.g. "xxx.ngrok-free.app"),
+  // Optional: auto-start a tunnel on npm start. Set to "false" to disable
+  // (e.g. if you run the tunnel manually, or deploy behind a real domain).
+  enableTunnel: process.env.ENABLE_TUNNEL !== 'false',
+  // Optional: which tunnel to start — "mancar" (default) or "ngrok".
+  tunnelProvider: (process.env.TUNNEL_PROVIDER || 'mancar').trim().toLowerCase(),
+  // Optional (mancar): the subdomain to claim (e.g. "review" →
+  // https://review.<your mancar domain>), so the public URL stays the same
+  // across restarts. Empty = a random name.
+  mancarSubdomain: process.env.MANCAR_SUBDOMAIN || '',
+  // Optional (ngrok): your free ngrok static domain (e.g. "xxx.ngrok-free.app"),
   // so the public URL stays the same across restarts.
   ngrokDomain: process.env.NGROK_DOMAIN || '',
   // Optional: on startup, register/update this server's webhook on every

@@ -5,6 +5,7 @@ const logger = require('./lib/logger');
 const { createRepoResolver } = require('./lib/repoResolver');
 const { createMcpHealthChecker } = require('./lib/mcpHealth');
 const { queueReview } = require('./lib/claudeReview');
+const { startMancarTunnel } = require('./lib/mancarTunnel');
 const { startNgrokTunnel } = require('./lib/ngrokTunnel');
 const { registerWebhooks } = require('./lib/gitlabWebhooks');
 const { fetchPendingReviewTodos, markMrTodosDone, hasUserApproved } = require('./lib/gitlabTodos');
@@ -378,8 +379,8 @@ async function runStartupCatchup() {
 
 // /healthz lists local repo paths and spawns "claude mcp list" per repo,
 // so it's only served to requests made on this machine. Checking the IP
-// isn't enough — ngrok forwards public requests from 127.0.0.1 too — but
-// those always carry X-Forwarded-For and the ngrok domain as Host.
+// isn't enough — mancar/ngrok forward public requests from 127.0.0.1 too — but
+// those always carry X-Forwarded-For and the public domain as Host.
 function isLocalRequest(req) {
   const localHosts = ['localhost', '127.0.0.1', '::1', '[::1]'];
   return !req.headers['x-forwarded-for'] && localHosts.includes(req.hostname);
@@ -409,7 +410,7 @@ app.get('/healthz', async (req, res) => {
 
 // Replaces Express's default error page, which sends the full stack trace
 // (with local file paths) back to whoever sent the request — e.g. anyone
-// posting broken JSON to the public ngrok URL, before the token check.
+// posting broken JSON to the public tunnel URL, before the token check.
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   const status = err.status || err.statusCode || 500;
@@ -426,7 +427,7 @@ async function autoregisterWebhooks(publicUrl) {
     return;
   }
   if (!publicUrl) {
-    logger.warn('No ngrok URL (ngrok disabled or failed to start) — skipping webhook auto-registration.');
+    logger.warn('No tunnel URL (tunnel disabled or failed to start) — skipping webhook auto-registration.');
     return;
   }
 
@@ -446,11 +447,20 @@ async function autoregisterWebhooks(publicUrl) {
   });
 }
 
+// Starts the tunnel picked by TUNNEL_PROVIDER and resolves with its
+// public URL, or null if it didn't come up.
+function startTunnel() {
+  if (config.tunnelProvider === 'ngrok') return startNgrokTunnel(config.port, config.ngrokDomain);
+  if (config.tunnelProvider === 'mancar') return startMancarTunnel(config.port, config.mancarSubdomain);
+  logger.error(`Unknown TUNNEL_PROVIDER "${config.tunnelProvider}" — use "mancar" or "ngrok". No tunnel started.`);
+  return Promise.resolve(null);
+}
+
 app.listen(config.port, async () => {
   logger.info(`gitlab-auto-reviewer v${version} — webhook server running on port ${config.port}`);
   logger.info(`Scanning repos in: ${config.reposRoot}`);
 
-  const publicUrl = config.enableNgrok ? await startNgrokTunnel(config.port, config.ngrokDomain) : null;
+  const publicUrl = config.enableTunnel ? await startTunnel() : null;
   if (publicUrl) logger.info(`Webhook URL: ${publicUrl.replace(/\/$/, '')}/webhook`);
 
   autoregisterWebhooks(publicUrl).catch((err) => {
